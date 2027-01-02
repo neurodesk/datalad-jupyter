@@ -76,21 +76,9 @@ class TestListCloned:
         # Directory with only .git (no .datalad) is still recognized as a dataset
         git_only = Path(tmp_datasets_dir) / "m_git_only"
         (git_only / ".git").mkdir(parents=True)
+        (git_only / ".git" / "config").write_text('[remote "origin"]\n\turl = https://example.com/m.git\n')
 
-        urls = {
-            a_path: b"https://example.com/a.git\n",
-            str(git_only): b"https://example.com/m.git\n",
-            z_path: b"https://example.com/z.git\n",
-        }
-
-        async def fake_exec(*args, **kwargs):
-            proc = AsyncMock()
-            proc.communicate = AsyncMock(return_value=(urls[kwargs["cwd"]], b""))
-            proc.returncode = 0
-            return proc
-
-        with patch("dataset.create_subprocess_exec", side_effect=fake_exec):
-            result = await api.list_cloned()
+        result = await api.list_cloned()
 
         assert [r["name"] for r in result] == ["a_dataset", "m_git_only", "z_dataset"]
         assert result[0]["url"] == "https://example.com/a.git"
@@ -101,13 +89,9 @@ class TestListCloned:
 
     @pytest.mark.asyncio
     async def test_git_config_failure_omits_url(self, api, make_fake_dataset):
-        make_fake_dataset("broken_ds")
-        with patch("dataset.create_subprocess_exec") as mock_exec:
-            proc = AsyncMock()
-            proc.communicate = AsyncMock(return_value=(b"", b"error"))
-            proc.returncode = 1
-            mock_exec.return_value = proc
-            result = await api.list_cloned()
+        ds_path = make_fake_dataset("broken_ds")
+        Path(ds_path, ".git", "config").write_text("[invalid config without closing bracket\n")
+        result = await api.list_cloned()
 
         assert len(result) == 1
         assert result[0]["name"] == "broken_ds"
@@ -135,7 +119,7 @@ class TestClone:
         expected_dest = os.path.join(tmp_datasets_dir, "my-study")
         mock_exec.assert_called_once()
         cmd_args = mock_exec.call_args[0]
-        assert cmd_args == ("/usr/bin/datalad", "clone", "https://example.com/org/my-study.git/", expected_dest)
+        assert cmd_args == ("/usr/bin/datalad", "clone", "--", "https://example.com/org/my-study.git/", expected_dest)
 
         status = api.get_clone_status(clone_id)
         assert status["status"] == CloneStatus.COMPLETED
