@@ -47,7 +47,7 @@ function createDatasetItem(label: string, ...buttons: string[]) {
   for (const btn of buttons) {
     const itemButton = document.createElement("button");
     itemButton.setAttribute("class", "jp-Dataset-itemButton jp-mod-styled");
-    itemButton.innerHTML = btn;
+    itemButton.textContent = btn;
     item.append(itemButton);
   }
   return item;
@@ -159,8 +159,9 @@ class DatasetWidget extends Widget {
   protected isLoadingMore: boolean;
   protected currentQuery: string | null;
   protected _perPage: number;
-  private _enrichQueue: number[];
+  private _enrichQueue: Array<{ id: number; generation: number }>;
   private _enrichRunning: number;
+  private _searchGeneration: number;
 
   constructor() {
     super();
@@ -220,6 +221,7 @@ class DatasetWidget extends Widget {
     this._perPage = 50;
     this._enrichQueue = [];
     this._enrichRunning = 0;
+    this._searchGeneration = 0;
 
     this.clonedUList.addEventListener("click", this.onClickCloned.bind(this));
     this.availUList.addEventListener("click", this.onClickAvail.bind(this));
@@ -336,6 +338,8 @@ class DatasetWidget extends Widget {
   }
 
   protected async doSearch() {
+    this._searchGeneration++;
+    this._enrichQueue = [];
     this.currentQuery = this.searchInput.value || null;
     this.currentPage = 1;
     this.loadedCount = 0;
@@ -365,6 +369,7 @@ class DatasetWidget extends Widget {
   }
 
   protected async fetchPage() {
+    const generation = this._searchGeneration;
     this.isLoadingMore = true;
     try {
       const perPage =
@@ -375,6 +380,9 @@ class DatasetWidget extends Widget {
         this.currentPage,
         perPage,
       );
+      if (generation !== this._searchGeneration) {
+        return;
+      }
       const allDatasets = result.dataset_urls || [];
       // Skip entries whose URL ends in .git with no extracted name
       const datasets = allDatasets.filter(
@@ -409,7 +417,7 @@ class DatasetWidget extends Widget {
         (ds) => !ds.extracted_metadata?.Name && ds.id,
       );
       for (const ds of toEnrich) {
-        this.enrichItemName(ds.id);
+        this.enrichItemName(ds.id, generation);
       }
 
       this.totalCount =
@@ -417,14 +425,23 @@ class DatasetWidget extends Widget {
       this.loadedCount += datasets.length;
       this.availHeader.innerText = `Available Datasets (${this.loadedCount} of ${this.totalCount})`;
     } catch (e) {
+      if (generation !== this._searchGeneration) {
+        return;
+      }
       console.error("DataLad search error:", e);
       this.availHeader.innerText = "Available Datasets (error loading)";
+    } finally {
+      if (generation === this._searchGeneration) {
+        this.isLoadingMore = false;
+      }
     }
-    this.isLoadingMore = false;
   }
 
-  private enrichItemName(datasetId: number) {
-    this._enrichQueue.push(datasetId);
+  private enrichItemName(datasetId: number, generation: number) {
+    if (generation !== this._searchGeneration) {
+      return;
+    }
+    this._enrichQueue.push({ id: datasetId, generation });
     this._processEnrichQueue();
   }
 
@@ -434,18 +451,23 @@ class DatasetWidget extends Widget {
       this._enrichRunning < MAX_CONCURRENT &&
       this._enrichQueue.length > 0
     ) {
-      const id = this._enrichQueue.shift()!;
+      const next = this._enrichQueue.shift()!;
+      if (next.generation !== this._searchGeneration) {
+        continue;
+      }
       this._enrichRunning++;
-      this._fetchAndEnrich(id).finally(() => {
+      this._fetchAndEnrich(next.id, next.generation).finally(() => {
         this._enrichRunning--;
         this._processEnrichQueue();
       });
     }
   }
 
-  private async _fetchAndEnrich(datasetId: number) {
+  private async _fetchAndEnrich(datasetId: number, generation: number) {
+    if (generation !== this._searchGeneration) return;
     try {
       const result = await datasetAPI.metadata(String(datasetId));
+      if (generation !== this._searchGeneration) return;
       if (!result?.metadata?.length) return;
       let name: string | null = null;
       for (const entry of result.metadata) {
@@ -464,7 +486,7 @@ class DatasetWidget extends Widget {
           }
         }
       }
-      if (!name) return;
+      if (!name || generation !== this._searchGeneration) return;
       const span = this.availUList.querySelector(
         `span[data-id="${datasetId}"]`,
       );
@@ -639,7 +661,7 @@ class DatasetDialogWidget extends Widget {
     let body = document.createElement("div");
 
     let label = document.createElement("label");
-    label.innerHTML = labelText;
+    label.textContent = labelText;
     body.appendChild(label);
 
     let div = document.createElement("div");
